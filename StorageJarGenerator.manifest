@@ -1,0 +1,12 @@
+{
+  "autodeskProduct": "Fusion360",
+  "type": "addin",
+  "author": "StorageJarGenerator",
+  "description": {
+    "": "Auto-generate a parametric storage jar (body + lid) in the active design.",
+    "zh-CN": "在当前设计中按参数自动生成储物罐（罐体 + 盖子）。"
+  },
+  "version": "1.0.0",
+  "runOnStartup": false,
+  "supportedOS": "windows|mac"
+}
