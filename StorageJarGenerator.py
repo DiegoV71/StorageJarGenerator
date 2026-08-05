@@ -72,8 +72,14 @@ GROUP_ORDER = [
 
 # ---------------------------------------------------------------- 通用工具 ---
 
-def get_new_component(design, base_name):
-    """在根组件下新建一个组件，名字冲突时自动加序号后缀。返回 (occurrence, component)。"""
+def get_new_component(design, base_name, matrix=None):
+    """在根组件下新建一个组件，名字冲突时自动加序号后缀。返回 (occurrence, component)。
+
+    matrix: 可选的初始变换矩阵，在创建组件时烘焙进时间轴。
+    注意：必须在创建时传入变换，而不是事后 `occ.transform = ...` ——
+    事后赋值不会作为时间轴特征保存，后续 timelineGroups.add() 触发时间轴
+    重放时会把变换重置为单位阵。
+    """
     root = design.rootComponent
     existing = {occ.name for occ in root.allOccurrences}
     name = base_name
@@ -81,7 +87,9 @@ def get_new_component(design, base_name):
     while name in existing:
         i += 1
         name = '{}_{}'.format(base_name, i)
-    occ = root.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+    if matrix is None:
+        matrix = adsk.core.Matrix3D.create()
+    occ = root.occurrences.addNewComponent(matrix)
     occ.component.name = name
     return occ, occ.component
 
@@ -309,21 +317,12 @@ def generate_storage_jar(design, params, base_plane=None):
         timeline.moveToEnd()
     count_before = timeline.count           # 记录生成前条目数
 
-    # 罐体
-    jar_occ, jar_comp = get_new_component(design, 'Storage_Jar')
-    build_jar(jar_comp, params)
-
-    # 盖子
-    lid_occ, lid_comp = get_new_component(design, 'Jar_Lid')
-    build_lid(lid_comp, params)
-
     # 罐体变换：放到所选平面上（或世界原点）
     if base_plane is None:
         jar_mat = adsk.core.Matrix3D.create()
     else:
         origin, normal = base_plane
         jar_mat = frame_matrix(origin, normal)
-    jar_occ.transform = jar_mat
 
     # 盖子平移到罐体正上方：罐体总高 = 主体 + 过渡段 + 直颈，再加 0.2cm 间隙
     jar_total_h = (params['jar_height'] + params['transition_height']
@@ -333,7 +332,15 @@ def generate_storage_jar(design, params, base_plane=None):
     lid_trans.translation = adsk.core.Vector3D.create(0, 0, jar_total_h + lid_gap)
     lid_mat = jar_mat.copy()
     lid_mat.transformBy(lid_trans)
-    lid_occ.transform = lid_mat
+
+    # 罐体（变换在创建组件时烘焙进时间轴；事后 occ.transform 赋值会被
+    # timelineGroups.add() 触发的时间轴重放重置，导致罐子落回世界原点）
+    jar_occ, jar_comp = get_new_component(design, 'Storage_Jar', jar_mat)
+    build_jar(jar_comp, params)
+
+    # 盖子
+    lid_occ, lid_comp = get_new_component(design, 'Jar_Lid', lid_mat)
+    build_lid(lid_comp, params)
 
     # 将本次新增的时间轴条目归入一个折叠组（marker 已在末尾，可直接追加成组）
     count_after = timeline.count
