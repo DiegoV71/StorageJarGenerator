@@ -8,8 +8,7 @@ A parametric storage jar generator add-in for Autodesk Fusion 360. Generates a j
 
 - **参数化建模**：罐体外径/高度、壁厚、颈部尺寸、盖子尺寸等全部由对话框输入，实时校验约束。
 - **一体化生成**：一次运行同时产出罐体 + 盖子两个组件，盖子自动悬停在罐口正上方（沿罐体轴向对齐颈部）。
-- **可选基准平面**：可将罐子生成到任意构造平面或实体平面（罐底中心对齐平面原点，罐体沿平面法向生长）；留空则生成在世界原点。
-- **组件不旋转**：所有草图直接建在所选基准平面上，组件本身保持单位阵（identity transform），兼容 [ThreadFor3DPrinter](https://github.com/HomeMadeGarbage/ThreadFor3DPrinter) 等对组件变换敏感的工具——旋转组件会导致其引导面扫掠报 `ASM_SWEEP_DISTANT_PATH`。
+- **可选基准平面**：可将罐子生成到任意构造平面或实体平面（罐底中心对齐平面原点，罐体沿平面法向生长）；草图直接建在所选平面上；留空则生成在世界原点。
 - **参数联动**：盖子内腔直径 = 颈部外径 + 2×单边间隙，界面中为只读派生值，颈部外径或单边间隙变化时自动刷新。
 - **完备校验**：内置 13 条参数约束（壁厚 < 外径/2、底部厚度 < 主体高度、颈部外径 < 罐体外径、过渡段高度 ≥ 半径差等），错误提示带具体数值（mm）。
 - **整洁的时间轴**：一次生成的全部特征归入一个折叠的 Timeline Group；组件重名时自动加序号后缀。
@@ -71,16 +70,13 @@ A parametric storage jar generator add-in for Autodesk Fusion 360. Generates a j
 - 盖子：**内腔圆柱面** 生成内螺纹（深度 10 mm）。
 - 颈部内孔：**内孔圆柱面** 也可生成内螺纹。
 
-关键前提：**不要旋转组件**。本插件保证组件始终为单位阵（即使选择了非 XY 基准平面，几何也是直接长在平面上、组件不旋转），因此螺纹扫掠的坐标系保持一致，可正常生成。若手动旋转了罐体组件，ThreadFor3DPrinter 的引导面扫掠可能失败（`ASM_SWEEP_DISTANT_PATH`）。
-
 ## 技术实现要点
 
 - 单位处理：内部统一使用 Fusion 的 **cm**，界面与报错信息换算为 **mm**。
 - 派生参数：盖子内腔直径由 `颈部外径 + 2×单边间隙` 计算，`inputChanged` 与 `validateInputs` 双通道联动刷新，执行时再独立重算兜底。
 - Cut 特征隔离：`extrude` / `loft_between` 对切割操作显式设置 `participantBodies`，避免误切其他组件的实体。
 - 时间轴成组：新特征统一归入一个折叠的 Timeline Group，并处理了 `markerPosition` 必须位于时间轴末尾才能成组的限制。
-- 基准平面：组件保持单位阵，通过组件内标准构造平面（XY/XZ/YZ）沿法向偏移到所选平面原点；法向朝下时自动翻转。避免使用 `setByPlane` / `setByThreePoints`（参数化模式受限）。
-- 变换陷阱：`addNewComponent(matrix)` 会烘焙初始变换进时间轴；事后 `occ.transform = ...` 赋值不是时间轴特征，成组触发重放时会被重置为单位阵。
+- 基准平面：通过组件内标准构造平面（XY/XZ/YZ）沿法向偏移到所选平面原点；法向朝下时自动翻转。避免使用 `setByPlane` / `setByThreePoints`（参数化模式受限）。
 
 ## 项目结构
 

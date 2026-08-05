@@ -122,7 +122,7 @@ def offset_plane(comp, base_plane, offset_cm, name):
 def make_plane_from_base(comp, origin, normal, name):
     """按 平面原点+法向 在组件内创建对应构造平面。
 
-    罐体组件保持单位阵（不旋转），所以组件局部坐标 == 世界坐标：
+    组件局部坐标 == 世界坐标（组件未应用变换）：
     直接把世界基准平面映射到组件自带的标准构造平面（XY/XZ/YZ），
     再沿法向偏移到 origin。避免 setByPlane/setByThreePoints 在
     参数化模式下的限制。法向朝下（z<0）时自动翻转，让罐体朝世界 +Z 立起。
@@ -131,7 +131,7 @@ def make_plane_from_base(comp, origin, normal, name):
     z.normalize()
     if z.z < 0:  # 法向朝下 → 翻转，让罐体"立"起来
         z.scaleBy(-1)
-    # 选组件内对应的标准构造平面（组件不旋转，局部=世界）
+    # 选组件内对应的标准构造平面
     if abs(z.z) > 0.9:          # 法向 ≈ Z → XY 平面
         base = comp.xYConstructionPlane
     elif abs(z.y) > 0.9:        # 法向 ≈ Y → XZ 平面
@@ -191,8 +191,7 @@ def build_jar(comp, p, base_plane=None):
 
     base_plane=(origin, normal) 提供时，罐底平面 = 该平面（罐底中心=origin，
     罐体沿 normal 方向生长）；否则罐底在组件局部 XY 平面（沿局部 +Z）。
-    所有草图直接建在基准平面上，组件本身不旋转（保持单位阵，
-    兼容 ThreadFor3DPrinter 等对组件变换敏感的工具）。
+    草图直接建在基准平面上。
 
     罐体结构（Z 向上，原点在罐底中心）：
       0 ────────────── jar_height ─── +transition ─── +neck_height
@@ -277,7 +276,7 @@ def build_lid(comp, p, base_plane=None):
     """构建盖子组件。base_plane 为盖子底面基准平面（罐口正上方）。
 
     盖子在 base_plane 上建模：底面中心=平面原点，内腔从底面沿法向
-    向上切 cav_depth，开口朝下可套住罐口。组件本身不旋转。
+    向上切 cav_depth，开口朝下可套住罐口。
     """
     lid_d = p['lid_diameter']
     lid_h = p['lid_height']
@@ -329,8 +328,7 @@ def generate_storage_jar(design, params, base_plane=None):
 
     若 base_plane=(origin, normal) 提供，罐体生成在该平面上（罐底中心 = 平面原点，
     罐体沿平面法向生长）；否则生成在世界原点（沿 +Z）。
-    组件本身不旋转（保持单位阵）：草图直接建在所选基准平面上，
-    兼容 ThreadFor3DPrinter 等对组件变换敏感的工具。
+    草图直接建在所选基准平面上。
     所有新特征在时间轴上归入一个折叠的组。
     """
     timeline = design.timeline
@@ -359,7 +357,7 @@ def generate_storage_jar(design, params, base_plane=None):
         base_normal.z * (jar_total_h + lid_gap)))
     lid_plane = (lid_origin, base_normal)
 
-    # 罐体（组件保持单位阵，不旋转）
+    # 罐体：草图直接建在所选基准平面上
     jar_occ, jar_comp = get_new_component(design, 'Storage_Jar')
     build_jar(jar_comp, params, (base_origin, base_normal))
 
