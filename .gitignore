@@ -1,0 +1,8 @@
+# Python
+__pycache__/
+*.pyc
+
+# 本地工具配置与缓存
+reasonix.toml
+.reasonix/
+.workbuddy/
