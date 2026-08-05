@@ -119,6 +119,30 @@ def offset_plane(comp, base_plane, offset_cm, name):
     return plane
 
 
+def make_plane_from_base(comp, origin, normal, name):
+    """按 平面原点+法向 在组件内创建对应构造平面。
+
+    罐体组件保持单位阵（不旋转），所以组件局部坐标 == 世界坐标：
+    直接把世界基准平面映射到组件自带的标准构造平面（XY/XZ/YZ），
+    再沿法向偏移到 origin。避免 setByPlane/setByThreePoints 在
+    参数化模式下的限制。法向朝下（z<0）时自动翻转，让罐体朝世界 +Z 立起。
+    """
+    z = normal.copy()
+    z.normalize()
+    if z.z < 0:  # 法向朝下 → 翻转，让罐体"立"起来
+        z.scaleBy(-1)
+    # 选组件内对应的标准构造平面（组件不旋转，局部=世界）
+    if abs(z.z) > 0.9:          # 法向 ≈ Z → XY 平面
+        base = comp.xYConstructionPlane
+    elif abs(z.y) > 0.9:        # 法向 ≈ Y → XZ 平面
+        base = comp.xZConstructionPlane
+    else:                       # 法向 ≈ X → YZ 平面
+        base = comp.yZConstructionPlane
+    # 沿平面法向偏移，使平面通过 origin（offset = origin·z）
+    offset = origin.x * z.x + origin.y * z.y + origin.z * z.z
+    return offset_plane(comp, base, offset, name)
+
+
 def extrude(comp, profile, distance_cm, operation, name):
     """把轮廓拉伸指定距离（正方向沿 Z），返回拉伸特征。
 
@@ -162,8 +186,13 @@ def finish_sketch(sketch):
 
 # ---------------------------------------------------------------- 罐体建模 ---
 
-def build_jar(comp, p):
+def build_jar(comp, p, base_plane=None):
     """构建罐体组件。p 为参数 dict，长度单位 cm。
+
+    base_plane=(origin, normal) 提供时，罐底平面 = 该平面（罐底中心=origin，
+    罐体沿 normal 方向生长）；否则罐底在组件局部 XY 平面（沿局部 +Z）。
+    所有草图直接建在基准平面上，组件本身不旋转（保持单位阵，
+    兼容 ThreadFor3DPrinter 等对组件变换敏感的工具）。
 
     罐体结构（Z 向上，原点在罐底中心）：
       0 ────────────── jar_height ─── +transition ─── +neck_height
@@ -182,9 +211,14 @@ def build_jar(comp, p):
     cavity_d = max(jar_d - 2 * wall, 0.1)          # 主内腔直径
     neck_inner_d = max(neck_d - 2 * neck_wall, 0.1)  # 颈部内径
 
-    origin = comp.xYConstructionPlane
+    if base_plane is None:
+        base_origin = adsk.core.Point3D.create(0, 0, 0)
+        base_normal = adsk.core.Vector3D.create(0, 0, 1)
+    else:
+        base_origin, base_normal = base_plane
+    origin = make_plane_from_base(comp, base_origin, base_normal, '罐底基准平面')
 
-    # 1. 主体：XY 平面画 Øjar_d 圆，拉伸 jar_h
+    # 1. 主体：基准平面画 Øjar_d 圆，沿法向拉伸 jar_h
     sk_body = make_sketch(comp, origin, '主体轮廓')
     body_prof = add_circle(sk_body, jar_d / 2.0)
     extrude(comp, body_prof, jar_h, adsk.fusion.FeatureOperations.JoinFeatureOperation,
@@ -239,14 +273,23 @@ def build_jar(comp, p):
 
 # ---------------------------------------------------------------- 盖子建模 ---
 
-def build_lid(comp, p):
-    """构建盖子组件。原点在盖子底面中心，Z 向上。"""
+def build_lid(comp, p, base_plane=None):
+    """构建盖子组件。base_plane 为盖子底面基准平面（罐口正上方）。
+
+    盖子在 base_plane 上建模：底面中心=平面原点，内腔从底面沿法向
+    向上切 cav_depth，开口朝下可套住罐口。组件本身不旋转。
+    """
     lid_d = p['lid_diameter']
     lid_h = p['lid_height']
     cav_d = p['lid_cavity_diameter']
     cav_depth = p['lid_cavity_depth']
 
-    origin = comp.xYConstructionPlane
+    if base_plane is None:
+        base_origin = adsk.core.Point3D.create(0, 0, 0)
+        base_normal = adsk.core.Vector3D.create(0, 0, 1)
+    else:
+        base_origin, base_normal = base_plane
+    origin = make_plane_from_base(comp, base_origin, base_normal, '盖子底面基准')
 
     # 1. 盖子外圆拉伸
     sk_outer = make_sketch(comp, origin, '盖子外轮廓')
@@ -255,7 +298,7 @@ def build_lid(comp, p):
     extrude(comp, outer_prof, lid_h, adsk.fusion.FeatureOperations.JoinFeatureOperation,
             'Lid_Outer_Extrude')
 
-    # 2. 盖子内腔：从底面（z=0）向上切 cav_depth，开口朝下可套住罐口
+    # 2. 盖子内腔：从底面向上切 cav_depth，开口朝下可套住罐口
     if cav_depth > 0 and cav_depth < lid_h:
         sk_cav = make_sketch(comp, origin, '盖子内腔轮廓')
         cav_prof = add_circle(sk_cav, cav_d / 2.0)
@@ -281,33 +324,14 @@ def plane_from_selection(entity):
     return None
 
 
-def frame_matrix(origin, normal):
-    """由平面原点 + 法向构造世界坐标系矩阵（Z 轴 = 法向，罐体"立"在平面上）。
-
-    法向朝下时自动翻转，保证罐体始终朝世界 +Z 方向立起。
-    """
-    z = normal.copy()
-    z.normalize()
-    if z.z < 0:  # 法向朝下 → 翻转，让罐体"立"起来
-        z.scaleBy(-1)
-    # 选一个不接近 Z 的参考轴求 X
-    ref = adsk.core.Vector3D.create(0, 0, 1)
-    if abs(z.dotProduct(ref)) > 0.9:
-        ref = adsk.core.Vector3D.create(1, 0, 0)
-    x = ref.crossProduct(z)
-    x.normalize()
-    y = z.crossProduct(x)
-    y.normalize()
-    mat = adsk.core.Matrix3D.create()
-    mat.setWithCoordinateSystem(origin, x, y, z)
-    return mat
-
-
 def generate_storage_jar(design, params, base_plane=None):
-    """生成罐体和盖子两个组件。盖子默认放置在罐体正上方（不重合）。
+    """生成罐体和盖子两个组件。盖子默认悬停在罐口正上方（沿罐体轴向对齐颈部）。
 
     若 base_plane=(origin, normal) 提供，罐体生成在该平面上（罐底中心 = 平面原点，
-    Z 轴 = 平面法向）；否则生成在世界原点。所有新特征在时间轴上归入一个折叠的组。
+    罐体沿平面法向生长）；否则生成在世界原点（沿 +Z）。
+    组件本身不旋转（保持单位阵）：草图直接建在所选基准平面上，
+    兼容 ThreadFor3DPrinter 等对组件变换敏感的工具。
+    所有新特征在时间轴上归入一个折叠的组。
     """
     timeline = design.timeline
     # Fusion 限制：只有在时间轴末尾（marker==count）时才允许创建组。
@@ -317,30 +341,31 @@ def generate_storage_jar(design, params, base_plane=None):
         timeline.moveToEnd()
     count_before = timeline.count           # 记录生成前条目数
 
-    # 罐体变换：放到所选平面上（或世界原点）
+    # 基准平面（世界坐标）
     if base_plane is None:
-        jar_mat = adsk.core.Matrix3D.create()
+        base_origin = adsk.core.Point3D.create(0, 0, 0)
+        base_normal = adsk.core.Vector3D.create(0, 0, 1)
     else:
-        origin, normal = base_plane
-        jar_mat = frame_matrix(origin, normal)
+        base_origin, base_normal = base_plane
 
-    # 盖子平移到罐体正上方：罐体总高 = 主体 + 过渡段 + 直颈，再加 0.2cm 间隙
+    # 盖子底面基准平面：罐底平面沿法向偏移 罐体总高 + 0.2cm 间隙
     jar_total_h = (params['jar_height'] + params['transition_height']
                    + params['neck_height'])
     lid_gap = 0.2
-    lid_trans = adsk.core.Matrix3D.create()
-    lid_trans.translation = adsk.core.Vector3D.create(0, 0, jar_total_h + lid_gap)
-    lid_mat = jar_mat.copy()
-    lid_mat.transformBy(lid_trans)
+    lid_origin = base_origin.copy()
+    lid_origin.translateBy(adsk.core.Vector3D.create(
+        base_normal.x * (jar_total_h + lid_gap),
+        base_normal.y * (jar_total_h + lid_gap),
+        base_normal.z * (jar_total_h + lid_gap)))
+    lid_plane = (lid_origin, base_normal)
 
-    # 罐体（变换在创建组件时烘焙进时间轴；事后 occ.transform 赋值会被
-    # timelineGroups.add() 触发的时间轴重放重置，导致罐子落回世界原点）
-    jar_occ, jar_comp = get_new_component(design, 'Storage_Jar', jar_mat)
-    build_jar(jar_comp, params)
+    # 罐体（组件保持单位阵，不旋转）
+    jar_occ, jar_comp = get_new_component(design, 'Storage_Jar')
+    build_jar(jar_comp, params, (base_origin, base_normal))
 
     # 盖子
-    lid_occ, lid_comp = get_new_component(design, 'Jar_Lid', lid_mat)
-    build_lid(lid_comp, params)
+    lid_occ, lid_comp = get_new_component(design, 'Jar_Lid')
+    build_lid(lid_comp, params, lid_plane)
 
     # 将本次新增的时间轴条目归入一个折叠组（marker 已在末尾，可直接追加成组）
     count_after = timeline.count
