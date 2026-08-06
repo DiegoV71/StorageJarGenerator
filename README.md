@@ -4,6 +4,8 @@
 
 A parametric storage jar generator add-in for Autodesk Fusion 360. Generates a jar body and a matching lid in the active design from user-defined parameters.
 
+[![Download Release](https://img.shields.io/badge/Download-最新%20Release-blue)](https://github.com/HookyMaster/StorageJarGenerator/releases/latest)
+
 ## 功能特性
 
 - **参数化建模**：罐体外径/高度、壁厚、颈部尺寸、盖子尺寸等全部由对话框输入，实时校验约束。
@@ -15,9 +17,11 @@ A parametric storage jar generator add-in for Autodesk Fusion 360. Generates a j
 
 ## 安装
 
+> 从 [GitHub Releases](https://github.com/HookyMaster/StorageJarGenerator/releases/latest) 下载最新的 `StorageJarGenerator-vX.Y.Z.zip`，解压后得到一个 `StorageJarGenerator/` 文件夹。
+
 1. 打开 Fusion 360，进入 **工具 > 脚本和附加模块**（Utility > Scripts and Add-Ins）。
 2. 切到 **附加模块 / Add-Ins** 标签页，点击右下角 **+**（新建/添加）。
-3. 选择本目录：`StorageJarGenerator/`（包含 `StorageJarGenerator.py` 与 `StorageJarGenerator.manifest` 的文件夹）。
+3. 选择解压出的 `StorageJarGenerator/` 文件夹（包含 `StorageJarGenerator.py` 与 `StorageJarGenerator.manifest`）。
 4. 选中列表中的 **StorageJarGenerator**，点击 **运行**（Run）即可加载；若需每次启动自动加载，取消勾选 `Run on startup` 下方的说明开关并设为常驻（点击 **停止时保持运行** 旁的按钮）。
 
 > 提示：修改代码后需在「脚本和附加模块」里**停止再重新运行**（或重启 Fusion）才会生效。
@@ -89,6 +93,7 @@ StorageJarGenerator/
 
 ## 版本历史
 
+- **v1.1.0**：草图直接建在所选基准平面上（可选基准平面功能重写），修复基准平面变换被时间轴重置的问题；补充 README 与 Release 发布。
 - **v1.0.0**：初始版本。参数化生成罐体 + 盖子，可选基准平面，13 条参数校验，时间轴成组。
 
 ## 许可
