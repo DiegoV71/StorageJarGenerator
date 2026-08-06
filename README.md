@@ -5,6 +5,7 @@
 A parametric storage jar generator add-in for Autodesk Fusion 360. Generates a jar body and a matching lid in the active design from user-defined parameters.
 
 [![Download v1.1.0](https://img.shields.io/badge/Download-v1.1.0-blue)](https://github.com/HookyMaster/StorageJarGenerator/releases/download/v1.1.0/StorageJarGenerator-v1.1.0.zip)
+[![License: GPL v3](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
 ## 功能特性
 
@@ -88,6 +89,7 @@ A parametric storage jar generator add-in for Autodesk Fusion 360. Generates a j
 StorageJarGenerator/
 ├── StorageJarGenerator.py       # 主代码：建模逻辑 + UI + 加载/卸载
 ├── StorageJarGenerator.manifest # Add-in 清单（Windows/Mac，runOnStartup: false）
+├── LICENSE                      # GPL-3.0 许可证
 └── README.md                    # 本文档
 ```
 
@@ -98,4 +100,4 @@ StorageJarGenerator/
 
 ## 许可
 
-未指定（个人项目）。
+本项目采用 **GNU General Public License v3.0**（GPL-3.0）。详见 [LICENSE](LICENSE)。
