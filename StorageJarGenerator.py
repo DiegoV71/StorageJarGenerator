@@ -12,8 +12,9 @@
 import adsk.core
 import adsk.fusion
 import adsk.cam
-import traceback
+import json
 import os
+import traceback
 
 APP = None
 UI = None
@@ -61,14 +62,77 @@ PARAM_LABELS = {
     'lid_cavity_depth': '盖子内腔深度',
 }
 
+# 通俗说明：用 tooltipDescription 显示在参数悬停提示里，
+# 帮用户理解"这个参数对应罐子哪个部位、影响什么"
+PARAM_DESC = {
+    'jar_diameter':   '罐身圆柱部分最宽处的直径。盖子外径默认与它一致。',
+    'jar_height':     '罐身圆柱部分的高度（不含盖子和颈部）。',
+    'wall_thickness': '罐身侧壁厚度。决定罐身内部能装多少空间。',
+    'base_thickness': '罐底壁厚：从罐底面到内腔底面的距离。',
+    'neck_diameter':  '颈部（瓶口）外径。盖子内腔会略大于它。',
+    'neck_height':    '直颈（瓶口圆柱段）的高度。',
+    'transition_height': '罐身顶部到颈部之间"放样过渡"的高度。建议 ≥ 罐身与颈部半径差。',
+    'neck_wall_thickness': '颈部侧壁的厚度。决定颈孔能多粗。',
+    'lid_diameter':   '盖子外径。默认与罐体外径相同，可独立调整。',
+    'lid_height':     '盖子总高（从盖顶到盖底面）。',
+    'lid_clearance':  '盖子内腔与颈部外径之间的单边空隙，决定合盖松紧。',
+    'lid_cavity_depth': '盖子内腔（凹槽）深度，决定盖子套住颈部多深。',
+    'lid_cavity_diameter': '由 颈部外径 + 2×单边间隙 自动算出，不可编辑。',
+}
+
 GROUP_ORDER = [
     # (id, 显示名, 参数键列表) —— id 必须是 ASCII，显示名可为中文
-    ('jar_group', '罐体参数', ['jar_diameter', 'jar_height', 'wall_thickness', 'base_thickness',
-                 'neck_diameter', 'neck_height', 'transition_height', 'neck_wall_thickness']),
-    # lid_cavity_diameter 为派生值（颈部外径 + 2*单边间隙），UI 中灰显只读
-    ('lid_group', '盖子参数', ['lid_diameter', 'lid_height', 'lid_clearance',
-                 'lid_cavity_diameter', 'lid_cavity_depth']),
+    ('body_group', '罐身',
+     ['jar_diameter', 'jar_height', 'wall_thickness', 'base_thickness']),
+    ('neck_group', '颈部与过渡',
+     ['neck_diameter', 'transition_height', 'neck_height', 'neck_wall_thickness']),
+    ('lid_group', '盖子',
+     ['lid_diameter', 'lid_height', 'lid_clearance',
+      'lid_cavity_diameter', 'lid_cavity_depth']),
 ]
+
+
+# ---------------------------------------------------------------- 持久化 ----
+
+def _settings_path():
+    """上次用过的参数保存路径：优先用 Fusion 自带 dataDirectory，失败回退 APPDATA。"""
+    base = None
+    try:
+        base = adsk.core.Application.get().dataDirectory
+    except Exception:
+        base = None
+    if not base:
+        base = os.environ.get('APPDATA') or os.path.expanduser('~')
+    d = os.path.join(base, 'StorageJarGenerator')
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return os.path.join(d, 'settings.json')
+
+
+def load_last_params():
+    """读取上次保存的参数（cm）。失败/不存在/字段不全则返回空 dict。"""
+    try:
+        with open(_settings_path(), encoding='utf-8') as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return {}
+        return {k: float(data[k]) for k in DEFAULTS
+                if k != 'lid_cavity_diameter' and k in data}
+    except Exception:
+        return {}
+
+
+def save_last_params(params):
+    """把当前参数保存到 settings.json，下一次打开对话框时自动回填。"""
+    try:
+        out = {k: float(v) for k, v in params.items()
+               if k in DEFAULTS and k != 'lid_cavity_diameter'}
+        with open(_settings_path(), 'w', encoding='utf-8') as f:
+            json.dump(out, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
 
 # ---------------------------------------------------------------- 通用工具 ---
 
@@ -395,25 +459,40 @@ class CommandCreatedHandler(adsk.core.CommandCreatedEventHandler):
             cmd = args.command
             inputs = cmd.commandInputs
 
+            # 顶部示意图（若有 diagram.png 则嵌入对话框）
+            _diagram = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), 'diagram.png')
+            if os.path.exists(_diagram):
+                try:
+                    img = inputs.addImageCommandInput('diagram', '结构示意', _diagram)
+                    img.isFullWidth = True
+                except Exception:
+                    pass
+
+            # 上次用过的参数作为初始值；未保存过则用默认
+            last = load_last_params()
+
             for group_id, group_name, keys in GROUP_ORDER:
                 group = inputs.addGroupCommandInput(group_id, group_name)
                 grp_inputs = group.children
                 for key in keys:
                     label = PARAM_LABELS[key]
+                    desc = PARAM_DESC.get(key, label)
                     if key == 'lid_cavity_diameter':
                         # 派生值：颈部外径 + 2*单边间隙，只读文本框，由 inputChanged 联动刷新
-                        init_val = DEFAULTS['neck_diameter'] + 2 * DEFAULTS['lid_clearance']
+                        init_val = (last.get('neck_diameter', DEFAULTS['neck_diameter'])
+                                    + 2 * last.get('lid_clearance', DEFAULTS['lid_clearance']))
                         tb = grp_inputs.addTextBoxCommandInput(
                             key, label, '{:.2f} mm'.format(init_val * 10), 1, True)
                         tb.tooltip = label
-                        tb.tooltipDescription = '由颈部外径 + 2×单边间隙 决定，不可编辑'
+                        tb.tooltipDescription = desc
                         continue
                     # unitType 用 'mm' 显示，createByReal 传 cm 内部值（Fusion 自动换算显示）
                     value_input = grp_inputs.addValueInput(
                         key, label, 'mm',
-                        adsk.core.ValueInput.createByReal(DEFAULTS[key]))
+                        adsk.core.ValueInput.createByReal(last.get(key, DEFAULTS[key])))
                     value_input.tooltip = label
-                    value_input.tooltipDescription = '{}（mm）'.format(label)
+                    value_input.tooltipDescription = desc
 
             # 基准平面选择（可选）：罐体/盖子生成到所选平面
             plane_input = inputs.addSelectionInput(
@@ -619,6 +698,9 @@ class CommandExecuteHandler(adsk.core.CommandEventHandler):
             APP.activeViewport.isAutoFitEnabled = False
             jar_occ, lid_occ = generate_storage_jar(design, params, base_plane)
             APP.activeViewport.isAutoFitEnabled = True
+
+            # 生成成功后保存当前参数，下次打开对话框自动回填
+            save_last_params(params)
 
             UI.messageBox(
                 '储物罐生成完成！\n\n'

@@ -9,6 +9,9 @@ A parametric storage jar generator add-in for Autodesk Fusion 360. Generates a j
 
 ## 功能特性
 
+- **结构剖面示意**：对话框顶部嵌一张带尺寸标注的剖面图（半剖面），直观展示"罐身 / 颈部 / 盖子 / 内腔 / 间隙"对应关系与每个尺寸的含义。
+- **参数通俗说明**：每个参数带悬停提示（tooltip）说明它对应罐子哪个部位、影响什么（例如"壁厚 = 罐身侧壁厚度，决定罐身内部能装多少空间"）。
+- **参数自动保留**：对话框会记住你上次使用的参数值，下次打开自动填好（保存于 `StorageJarGenerator/settings.json`），便于微调迭代。
 - **参数化建模**：罐体外径/高度、壁厚、颈部尺寸、盖子尺寸等全部由对话框输入，实时校验约束。
 - **一体化生成**：一次运行同时产出罐体 + 盖子两个组件，盖子自动悬停在罐口正上方（沿罐体轴向对齐颈部）。
 - **可选基准平面**：可将罐子生成到任意构造平面或实体平面（罐底中心对齐平面原点，罐体沿平面法向生长）；草图直接建在所选平面上；留空则生成在世界原点。
@@ -88,13 +91,15 @@ A parametric storage jar generator add-in for Autodesk Fusion 360. Generates a j
 ```
 StorageJarGenerator/
 ├── StorageJarGenerator.py       # 主代码：建模逻辑 + UI + 加载/卸载
-├── StorageJarGenerator.manifest # Add-in 清单（Windows/Mac，runOnStartup: false）
+├── StorageJarGenerator.manifest # Add-in 清单（Windows / Mac，runOnStartup: false）
+├── diagram.png                   # 对话框顶部嵌入的剖面标注示意图
 ├── LICENSE                      # GPL-3.0 许可证
 └── README.md                    # 本文档
 ```
 
 ## 版本历史
 
+- **v1.2.0（开发中）**：对话框嵌入剖面标注示意图；参数加通俗 tooltip 说明；记住并自动回填上次使用的参数值。
 - **v1.1.0**：草图直接建在所选基准平面上（可选基准平面功能重写），修复基准平面变换被时间轴重置的问题；补充 README 与 Release 发布。
 - **v1.0.0**：初始版本。参数化生成罐体 + 盖子，可选基准平面，13 条参数校验，时间轴成组。
 
