@@ -12,14 +12,66 @@
 import adsk.core
 import adsk.fusion
 import adsk.cam
+import glob
 import json
 import os
+import random
+import sys
+import tempfile
+import time
 import traceback
 
 APP = None
 UI = None
 HANDLERS = []
 _COMMAND_HANDLER_REGISTERED = False  # 防止重复注册 commandCreated handler
+
+# 同目录模块 preview.py（参数驱动的剖面示意图渲染器）。
+#
+# **必须每次从磁盘重新加载，不能用 `import preview`**：
+# Fusion 的 Python 解释器在整个 Fusion 会话期间常驻，模块一旦进过
+# sys.modules，之后 Stop → Run 重载插件时 `import preview` 会直接命中缓存、
+# 拿到旧的模块对象 —— 磁盘上改了渲染器，插件里跑的还是旧代码。
+# （实测踩过：给 layout() 加了 compact 参数后，插件仍按旧签名调用，
+#  TypeError 被 except 吞掉，每一帧都退回随包静态图，表现为"图上的数值
+#  不再随参数变化"。）
+_ADDIN_DIR = os.path.dirname(os.path.abspath(__file__))
+if _ADDIN_DIR not in sys.path:
+    sys.path.insert(0, _ADDIN_DIR)
+
+
+def load_preview_module():
+    """按文件路径重新执行 preview.py，返回新模块对象；不可用返回 None。
+
+    每次调用都拿到磁盘上的最新代码，不依赖 sys.modules 缓存。
+    """
+    path = os.path.join(_ADDIN_DIR, 'preview.py')
+    if not os.path.exists(path):
+        return None
+    try:
+        import importlib.util
+        name = 'sjg_preview'          # 独立名字，避免与别的模块撞车
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def preview_source_info():
+    """返回 preview.py 的 (是否可取, 摘要串)，用于写入构建日志核对版本。"""
+    path = os.path.join(_ADDIN_DIR, 'preview.py')
+    try:
+        st = os.stat(path)
+        return True, '%d bytes, mtime %s' % (
+            st.st_size, time.strftime('%H:%M:%S', time.localtime(st.st_mtime)))
+    except Exception:
+        return False, 'stat 失败'
+
+
+preview = load_preview_module()
 
 COMMAND_ID = 'StorageJarGeneratorCommand'
 COMMAND_NAME = '储物罐生成器'
@@ -91,6 +143,10 @@ GROUP_ORDER = [
       'lid_cavity_diameter', 'lid_cavity_depth']),
 ]
 
+# 预览图画布高度：它是"参数区上方的一张示意图"，太高会把下面的参数挤出
+# 可视范围。宽度不写死，由渲染器按当前几何与标注文字自适应（量化到 10px）。
+_PREVIEW_H = 262
+
 
 # ---------------------------------------------------------------- 持久化 ----
 
@@ -133,6 +189,323 @@ def save_last_params(params):
             json.dump(out, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
+
+
+# ------------------------------------------------------------ 实时预览图 ---
+# 预览图每次重绘都写一个新文件名：Fusion 会按文件路径缓存图片，换名才能
+# 让对话框真正重新加载。只保留最近几张，命令关闭/插件卸载时清空。
+#
+# 血泪坑：光靠递增序号**不够**。插件重载时主模块被重新执行，_PREVIEW 重建、
+# seq 归零，于是每次 Run 都从 preview_0001.png 重新开始 —— 与上一次会话
+# 完全同名，Fusion 命中旧缓存，对话框里显示的仍是修改前的图（表现为
+# "代码明明改了、重载后图还是旧画法"）。所以文件名的前缀必须每次 Run 都不同。
+
+_PREVIEW = {'dir': None, 'seq': 0, 'tag': '', 'last_key': None, 'img': None,
+            'height': None, 'size': None, 'ctrls': {}}
+
+
+def _new_preview_tag():
+    """为本次 Run 生成唯一的文件名前缀（时间戳 + 随机数，双保险）。
+
+    调用方是 run()：每次插件 Run 都换一批全新路径，Fusion 的图片缓存
+    无从命中；同一秒内连续 Run 两次也不会撞名。
+    """
+    tag = '%s%03d' % (time.strftime('%m%d%H%M%S'), random.randint(0, 999))
+    _PREVIEW['tag'] = tag
+    _PREVIEW['seq'] = 0
+    return tag
+
+
+def _preview_dir():
+    d = _PREVIEW.get('dir')
+    if d:
+        return d
+    d = os.path.join(tempfile.gettempdir(), 'StorageJarGenerator_preview')
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        d = tempfile.gettempdir()
+    _PREVIEW['dir'] = d
+    return d
+
+
+def _next_preview_path():
+    # tag 缺失就当场补一个 —— 绝不允许退回"只有序号"的文件名，
+    # 那正是会撞上历史同名文件、命中 Fusion 图片缓存的写法。
+    tag = _PREVIEW.get('tag') or _new_preview_tag()
+    _PREVIEW['seq'] = int(_PREVIEW.get('seq', 0)) + 1
+    return os.path.join(_preview_dir(),
+                        'preview_%s_%04d.png' % (tag, _PREVIEW['seq']))
+
+
+def _cleanup_preview(keep=2):
+    """删除多余的预览 PNG，避免临时目录堆积。"""
+    try:
+        files = sorted(glob.glob(os.path.join(_preview_dir(), 'preview_*.png')))
+        for path in files[:-keep] if keep else files:
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def collect_params(inputs):
+    """从对话框控件读取当前参数（cm），并算出派生值。
+
+    优先用建控件时存下的引用：控件一旦被放进表格，inputs.itemById 未必
+    还找得到（实测过按 id 查不到的情况），引用则一直有效。按 id 查找作为
+    回退，最后的 DEFAULTS 兜底保证结构完整 —— 缺键会让刷新直接断掉。
+    """
+    params = {}
+    ctrls = _PREVIEW.get('ctrls') or {}
+    for key, ctl in ctrls.items():
+        if key == 'lid_cavity_diameter':
+            continue        # 派生值：只读文本框，无 value
+        try:
+            params[key] = float(ctl.value)
+        except Exception:
+            pass
+    for _gid, _gname, keys in GROUP_ORDER:
+        for key in keys:
+            if key == 'lid_cavity_diameter' or key in params:
+                continue
+            inp = inputs.itemById(key)
+            if inp is not None:
+                try:
+                    params[key] = float(inp.value)
+                except Exception:
+                    pass
+    missing = [k for k in DEFAULTS
+               if k != 'lid_cavity_diameter' and k not in params]
+    if missing:
+        _log_append('取参缺失 %s，用默认值补齐' % ','.join(missing))
+    for key in missing:
+        params[key] = DEFAULTS[key]
+    # 盖子内腔直径 = 颈部外径 + 2×单边间隙（不依赖 UI 联动是否触发）
+    params['lid_cavity_diameter'] = (
+        params['neck_diameter'] + 2 * params['lid_clearance'])
+    return params
+
+
+def refresh_preview(inputs, force=False):
+    """按当前输入重绘剖面示意图并刷新图片控件。参数没变则跳过。"""
+    if preview is None:
+        _log_append('preview 模块未加载，无法重绘')
+        return False
+    if inputs is None:
+        return False
+    img = inputs.itemById('preview')
+    if img is None:
+        # 控件被放进表格后按 id 查找万一失效，退回保存的引用
+        img = _PREVIEW.get('img')
+    if img is None:
+        _log_append('找不到预览图片控件（itemById 与缓存引用都为空）')
+        return False
+    try:
+        if not img.isValid:
+            _log_append('预览图片控件已失效 (isValid=False)')
+            return False
+    except Exception:
+        pass
+    params = collect_params(inputs)
+    key = tuple(sorted(params.items()))
+    if not force and key == _PREVIEW.get('last_key'):
+        return False
+    path = _next_preview_path()
+    if not preview.render(params, path, height=_PREVIEW.get('height')):
+        _log_append('重绘失败: %s' % (getattr(preview, 'LAST_ERROR', '') or '未知'))
+        return False
+    try:
+        img.imageFile = path
+    except Exception:
+        _log_append('设置 imageFile 失败: %s' % traceback.format_exc())
+        return False
+    _PREVIEW['last_key'] = key
+    _cleanup_preview()
+    return True
+
+
+# -------------------------------------------------------- 对话框布局工具 ---
+
+def _make_param_input(cmd_inputs, key, last):
+    """创建单个参数控件。cmd_inputs 可以是主区域，也可以是分组/表格的子集合。
+
+    lid_cavity_diameter 是派生值，用只读文本框呈现（无 value，由联动刷新）。
+    """
+    label = PARAM_LABELS[key]
+    desc = PARAM_DESC.get(key, label)
+    if key == 'lid_cavity_diameter':
+        init_val = (last.get('neck_diameter', DEFAULTS['neck_diameter'])
+                    + 2 * last.get('lid_clearance', DEFAULTS['lid_clearance']))
+        ctl = cmd_inputs.addTextBoxCommandInput(
+            key, label, '{:.2f} mm'.format(init_val * 10), 1, True)
+    else:
+        # unitType 用 'mm' 显示，createByReal 传 cm 内部值（Fusion 自动换算显示）
+        ctl = cmd_inputs.addValueInput(
+            key, label, 'mm',
+            adsk.core.ValueInput.createByReal(last.get(key, DEFAULTS[key])))
+    if ctl is not None:
+        ctl.tooltip = label
+        ctl.tooltipDescription = desc
+        # 存下引用：刷新时按引用取参，不受"控件被放进表格后按 id 查不到"影响
+        try:
+            _PREVIEW['ctrls'][key] = ctl
+        except Exception:
+            pass
+    return ctl
+
+
+def _add_param_group(inputs, group_id, group_name, keys, last):
+    """创建一个参数分组（含中文标签与 tooltip 说明）。"""
+    group = inputs.addGroupCommandInput(group_id, group_name)
+    for key in keys:
+        _make_param_input(group.children, key, last)
+    return group
+
+
+# ------------------------------------------------------- 对话框构建日志 ----
+# Fusion 的对话框在构造阶段拒绝某个控件时不会报错，界面只会"少一块"，
+# 外部完全观察不到。所以把每一步的返回值写进 %TEMP% 日志，
+# 出问题时可以直接看出是哪一个调用没被接受。
+
+_BUILD_LOG = {'seq': 0, 'lines': []}
+_LOG_STATE = {'n': 0}       # _log_append 的写入计数（上限保护）
+_RELOAD_NOTE = {'text': ''}  # 最近一次 Run 时的渲染器加载情况，写进下一份 build.log
+
+
+def _log_build(msg):
+    try:
+        _BUILD_LOG['lines'].append(str(msg))
+    except Exception:
+        pass
+
+
+def _flush_build_log():
+    """把本次对话框构建过程写入 build.log（覆盖，只保留最近一次）。"""
+    try:
+        _BUILD_LOG['seq'] += 1
+        lines = list(_BUILD_LOG['lines'])
+        with open(os.path.join(_preview_dir(), 'build.log'),
+                  'w', encoding='utf-8') as f:
+            f.write('=== build #%d  (%s) ===\n'
+                    % (_BUILD_LOG['seq'], time.strftime('%Y-%m-%d %H:%M:%S')))
+            f.write('\n'.join(lines) + '\n')
+    except Exception:
+        pass
+
+
+def _log_append(msg):
+    """把一条带时间戳的记录追加到 build.log。
+
+    实时刷新、插件重载这些事件发生在对话框构建之外（_flush_build_log
+    只在构建结束时跑），所以这里直接以追加模式落盘。日志量很小：
+    只在失败或重载时写，并设总量上限防止事件风暴刷爆文件。
+    """
+    if _LOG_STATE['n'] >= 300:
+        return
+    _LOG_STATE['n'] += 1
+    try:
+        with open(os.path.join(_preview_dir(), 'build.log'),
+                  'a', encoding='utf-8') as f:
+            f.write('[%s] %s\n' % (time.strftime('%H:%M:%S'), msg))
+    except Exception:
+        pass
+
+
+def _render_preview(last):
+    """按上次参数渲染首帧。返回 (路径, (宽, 高))；渲染不可用返回 (None, None)。"""
+    if preview is None:
+        _log_build('preview 模块未加载（导入失败）')
+        return None, None
+    params = dict(DEFAULTS)
+    params.update(last or {})
+    params['lid_cavity_diameter'] = (params['neck_diameter']
+                                     + 2 * params['lid_clearance'])
+    _PREVIEW['last_key'] = None
+    _PREVIEW['height'] = _PREVIEW_H
+    path = _next_preview_path()
+    try:
+        L = preview.layout(params, height=_PREVIEW_H)
+    except Exception:
+        _log_build('布局计算失败: %s' % traceback.format_exc())
+        return None, None
+    if preview.render(params, path, height=_PREVIEW_H):
+        _PREVIEW['last_key'] = tuple(sorted(params.items()))
+        size = (L['cw'], L['ch'])
+        _log_build('渲染首帧 OK -> %s (%dx%d px)'
+                   % (os.path.basename(path), size[0], size[1]))
+        return path, size
+    _log_build('渲染首帧失败: %s'
+               % (getattr(preview, 'LAST_ERROR', '') or '未知'))
+    return None, None
+
+
+def _create_preview_input(inputs, last):
+    """创建预览图片控件。
+
+    恒为全宽：实测"非全宽 + 无可见标签"的图片控件会退化成不可见，
+    而全宽恰好就是"参数区上方一张图"想要的排版。
+    图片名同样不能为空，否则没有可显示的标签，结果一样。
+    """
+    path, size = _render_preview(last)
+    if path is None:
+        static = os.path.join(_ADDIN_DIR, 'diagram.png')
+        if not os.path.exists(static):
+            _log_build('随包静态图 diagram.png 不存在')
+            return None
+        path = static
+        size = None
+        _log_build('回退到随包静态图 diagram.png')
+    img = inputs.addImageCommandInput('preview', '剖面示意', path)
+    _log_build('addImageCommandInput -> %s'
+               % ('None(被拒绝)' if img is None else 'OK'))
+    if img is None:
+        return None
+    try:
+        img.isFullWidth = True
+        _log_build('isFullWidth = True')
+    except Exception:
+        _log_build('设置 isFullWidth 失败: %s' % traceback.format_exc())
+    img.tooltip = '剖面示意图'
+    img.tooltipDescription = (
+        '按当前参数实时绘制。箭头尺寸线一律量到轴线，所以标注都是半径；'
+        '直径类参数写成「直径/2 = 半径」（如 50.0/2=25.0），不会和输入的直径看混。'
+        '改任意参数这张图都会立即重画。')
+    _PREVIEW['img'] = img
+    _PREVIEW['size'] = size
+    return img
+
+
+def _build_stacked_layout(inputs, last):
+    """版式：预览图在上、参数分组在下（单列堆叠）。
+
+    Fusion 原生对话框只有"自上而下"这一种排布，唯一的网格控件
+    TableCommandInput 又不支持跨行单元格（官方文档：rowSpan 恒为 0），
+    所以"图在左列、参数在右列"做不出来 —— 详见下方 PARALLEL_LAYOUT_NOTE。
+    """
+    img = _create_preview_input(inputs, last)
+    groups = []
+    for group_id, group_name, keys in GROUP_ORDER:
+        groups.append(_add_param_group(inputs, group_id, group_name, keys, last))
+    return img, groups
+
+
+# --------------------------------------------------- 为什么没有"左图右参数" ---
+# 曾经写过一整版 _build_parallel_layout()：用 TableCommandInput 开两列，
+# 右列逐行摆参数、左列放剖面图。它必然失败，实测记录（Fusion 2026）：
+#   1. 图片跨行占满左列 -> RuntimeError: 3 : The new command input has
+#      overlap with existing table cells.
+#   2. 退让成只占 1 行（rowSpan=1）-> 同一个错，依旧被拒。
+#   3. 官方文档对 rowSpan 的措辞是 "must always be 0"，即不支持跨行合并。
+#   4. 想用 GroupCommandInput 给参数分组再入表 -> "unsupported command
+#      input type"；选择类/按钮行同样不能入表。
+# 结论：原生对话框只能自上而下单列排布，没有坐标/绝对定位/左右分栏 API，
+# 唯一的网格控件又不给跨行 —— "图左参数右"在原生对话框里没有实现路径。
+# 真要并排只能改用 HTML Palette 重写整个参数界面，代价远大于收益。
+# 因此定格为：预览图在上、参数分组在下。
+
 
 # ---------------------------------------------------------------- 通用工具 ---
 
@@ -455,46 +828,26 @@ class CommandCreatedHandler(adsk.core.CommandCreatedEventHandler):
         super().__init__()
 
     def notify(self, args):
+        _BUILD_LOG['lines'] = []
+        _LOG_STATE['n'] = 0
+        _PREVIEW['ctrls'] = {}       # 上一轮对话框的控件引用已失效
+        if _RELOAD_NOTE.get('text'):
+            _log_build(_RELOAD_NOTE['text'])
         try:
             cmd = args.command
             inputs = cmd.commandInputs
 
-            # 顶部示意图（若有 diagram.png 则嵌入对话框）
-            _diagram = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)), 'diagram.png')
-            if os.path.exists(_diagram):
-                try:
-                    img = inputs.addImageCommandInput('diagram', '结构示意', _diagram)
-                    img.isFullWidth = True
-                except Exception:
-                    pass
-
             # 上次用过的参数作为初始值；未保存过则用默认
             last = load_last_params()
+            _log_build('载入上次参数: %s' % (','.join(sorted(last)) or '无'))
 
-            for group_id, group_name, keys in GROUP_ORDER:
-                group = inputs.addGroupCommandInput(group_id, group_name)
-                grp_inputs = group.children
-                for key in keys:
-                    label = PARAM_LABELS[key]
-                    desc = PARAM_DESC.get(key, label)
-                    if key == 'lid_cavity_diameter':
-                        # 派生值：颈部外径 + 2*单边间隙，只读文本框，由 inputChanged 联动刷新
-                        init_val = (last.get('neck_diameter', DEFAULTS['neck_diameter'])
-                                    + 2 * last.get('lid_clearance', DEFAULTS['lid_clearance']))
-                        tb = grp_inputs.addTextBoxCommandInput(
-                            key, label, '{:.2f} mm'.format(init_val * 10), 1, True)
-                        tb.tooltip = label
-                        tb.tooltipDescription = desc
-                        continue
-                    # unitType 用 'mm' 显示，createByReal 传 cm 内部值（Fusion 自动换算显示）
-                    value_input = grp_inputs.addValueInput(
-                        key, label, 'mm',
-                        adsk.core.ValueInput.createByReal(last.get(key, DEFAULTS[key])))
-                    value_input.tooltip = label
-                    value_input.tooltipDescription = desc
+            # 版式：预览图在上、参数分组在下（原生对话框只支持单列堆叠，
+            # 见 _build_stacked_layout 上方关于并排不可行的实测记录）
+            img, _groups = _build_stacked_layout(inputs, last)
+            _log_build('版式：单列堆叠，图片控件=%s'
+                       % ('有' if img is not None else '无'))
 
-            # 基准平面选择（可选）：罐体/盖子生成到所选平面
+            # 基准平面选择（可选）：选择类输入不能放进表格，留在下方
             plane_input = inputs.addSelectionInput(
                 'base_plane', '基准平面', '选择罐体放置的基准平面（可留空，默认世界原点）')
             plane_input.addSelectionFilter('ConstructionPlanes')
@@ -520,28 +873,35 @@ class CommandCreatedHandler(adsk.core.CommandCreatedEventHandler):
             cmd.execute.add(on_execute)
             HANDLERS.append(on_execute)
         except Exception:
+            _log_build('命令初始化异常: %s' % traceback.format_exc())
             UI.messageBox('命令初始化失败：\n' + traceback.format_exc())
+        finally:
+            _flush_build_log()
 
 
 class CommandInputChangedHandler(adsk.core.InputChangedEventHandler):
-    """联动：颈部外径 / 单边间隙 变化时刷新盖子内腔直径（派生只读）。"""
+    """联动：① 颈部外径 / 单边间隙 变化时刷新盖子内腔直径（派生只读）；
+    ② 任意参数变化时重绘左侧剖面预览图。"""
 
     def __init__(self):
         super().__init__()
 
     def notify(self, args):
         try:
-            changed = args.input
-            if changed.id not in ('neck_diameter', 'lid_clearance'):
-                return
             inputs = args.inputs
-            neck = inputs.itemById('neck_diameter')
-            clearance = inputs.itemById('lid_clearance')
-            cav = inputs.itemById('lid_cavity_diameter')
-            if neck and clearance and cav:
-                cav.text = '{:.2f} mm'.format((neck.value + 2 * clearance.value) * 10)
+            changed = args.input
+            if changed.id in ('neck_diameter', 'lid_clearance'):
+                neck = inputs.itemById('neck_diameter')
+                clearance = inputs.itemById('lid_clearance')
+                cav = inputs.itemById('lid_cavity_diameter')
+                if neck and clearance and cav:
+                    cav.text = '{:.2f} mm'.format(
+                        (neck.value + 2 * clearance.value) * 10)
+            # 预览图：内部按参数指纹去重，重复事件不会重画
+            refresh_preview(inputs)
         except Exception:
-            pass
+            _log_append('inputChanged 异常: %s'
+                        % traceback.format_exc().strip().splitlines()[-1])
 
 
 class CommandValidateInputsHandler(adsk.core.ValidateInputsEventHandler):
@@ -558,8 +918,11 @@ class CommandValidateInputsHandler(adsk.core.ValidateInputsEventHandler):
             cav = inputs.itemById('lid_cavity_diameter')
             if neck and clearance and cav:
                 cav.text = '{:.2f} mm'.format((neck.value + 2 * clearance.value) * 10)
+            refresh_preview(inputs)
             return True
         except Exception:
+            _log_append('validateInputs 异常: %s'
+                        % traceback.format_exc().strip().splitlines()[-1])
             return True
 
 
@@ -571,7 +934,10 @@ class CommandDestroyHandler(adsk.core.CommandEventHandler):
         # 命令销毁时绝不能调用 adsk.terminate()（那会卸载整个插件、让按钮消失）。
         # handler 统一保存在 HANDLERS 中防 GC，命令销毁后事件绑定自动失效，
         # 插件卸载（stop）时再统一释放，无需在此清理。
-        pass
+        # 预览图只在本次命令期间有效，顺手清掉临时文件。
+        _PREVIEW['img'] = None
+        _PREVIEW['ctrls'] = {}
+        _cleanup_preview(keep=0)
 
 
 def validate_params(params):
@@ -666,17 +1032,8 @@ class CommandExecuteHandler(adsk.core.CommandEventHandler):
     def notify(self, args):
         try:
             inputs = args.command.commandInputs
-            params = {}
-            for group_id, group_name, keys in GROUP_ORDER:
-                for key in keys:
-                    if key == 'lid_cavity_diameter':
-                        continue  # 派生值（只读文本框，无 value），在下方单独计算
-                    value_input = inputs.itemById(key)
-                    params[key] = value_input.value
-
-            # 派生参数：盖子内腔直径 = 颈部外径 + 2×单边间隙（不依赖 UI 联动是否触发）
-            params['lid_cavity_diameter'] = (
-                params['neck_diameter'] + 2 * params['lid_clearance'])
+            # 读取当前参数（含派生值：盖子内腔直径 = 颈部外径 + 2×单边间隙）
+            params = collect_params(inputs)
 
             # 参数约束校验（单位换算：Fusion 内部 cm，报错信息转 mm）
             errors = validate_params(params)
@@ -724,10 +1081,38 @@ class CommandExecuteHandler(adsk.core.CommandEventHandler):
 # ---------------------------------------------------------------- 加载/卸载 --
 
 def run(context):
-    global APP, UI, _COMMAND_HANDLER_REGISTERED
+    global APP, UI, _COMMAND_HANDLER_REGISTERED, preview
     try:
         APP = adsk.core.Application.get()
         UI = APP.userInterface
+
+        # 每次 Run 都从磁盘重新加载渲染器：Fusion 的解释器常驻，靠
+        # sys.modules 缓存的话，改了 preview.py 再 Stop→Run 也不生效。
+        ok_src, src_info = preview_source_info()
+        preview = load_preview_module()
+        note = '插件重载：preview.py %s -> %s' % (
+            src_info if ok_src else '信息不可用',
+            '模块已重新加载' if preview is not None else '加载失败，将用随包静态图')
+        if preview is not None:
+            # 立刻渲染一帧，把渲染器可用性钉死在日志里
+            try:
+                _p = dict(DEFAULTS)
+                _p['lid_cavity_diameter'] = (
+                    DEFAULTS['neck_diameter'] + 2 * DEFAULTS['lid_clearance'])
+                _ok = preview.render(_p, _next_preview_path())
+                note += '｜渲染器自检：%s' % (
+                    'OK' if _ok else '失败 %s'
+                    % (getattr(preview, 'LAST_ERROR', '') or '未知'))
+            except Exception:
+                note += '｜渲染器自检异常：%s' % traceback.format_exc()
+        _RELOAD_NOTE['text'] = note
+        _log_append(note)
+
+        _PREVIEW['last_key'] = None      # 新会话重新渲染首帧
+        _PREVIEW['img'] = None
+        _PREVIEW['ctrls'] = {}
+        _new_preview_tag()               # 换一批全新文件名，绕开 Fusion 图片缓存
+        _cleanup_preview(keep=0)
 
         command_defs = UI.commandDefinitions
         cmd_def = command_defs.itemById(COMMAND_ID)
@@ -762,6 +1147,9 @@ def stop(context):
     try:
         APP = adsk.core.Application.get()
         UI = APP.userInterface
+
+        _cleanup_preview(keep=0)
+        _PREVIEW['last_key'] = None
 
         cmd_def = UI.commandDefinitions.itemById(COMMAND_ID)
         if cmd_def:
