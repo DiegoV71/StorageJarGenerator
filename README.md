@@ -4,7 +4,7 @@
 
 A parametric storage jar generator add-in for Autodesk Fusion 360. Generates a jar body and a matching lid in the active design from user-defined parameters.
 
-[![Download v1.1.0](https://img.shields.io/badge/Download-v1.1.0-blue)](https://github.com/HookyMaster/StorageJarGenerator/releases/download/v1.1.0/StorageJarGenerator-v1.1.0.zip)
+[![Download latest release](https://img.shields.io/badge/Download-Latest%20Release-blue)](https://github.com/HookyMaster/StorageJarGenerator/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
 ## 功能特性
@@ -21,7 +21,7 @@ A parametric storage jar generator add-in for Autodesk Fusion 360. Generates a j
 
 ## 安装
 
-> 直接下载 [StorageJarGenerator-v1.1.0.zip](https://github.com/HookyMaster/StorageJarGenerator/releases/download/v1.1.0/StorageJarGenerator-v1.1.0.zip)，解压后得到一个 `StorageJarGenerator/` 文件夹。
+> 打开 [最新发布页](https://github.com/HookyMaster/StorageJarGenerator/releases/latest)，在 Assets 中下载 `StorageJarGenerator-版本.zip`，解压后得到一个 `StorageJarGenerator/` 文件夹。
 
 1. 打开 Fusion 360，进入 **工具 > 脚本和附加模块**（Utility > Scripts and Add-Ins）。
 2. 切到 **附加模块 / Add-Ins** 标签页，点击右下角 **+**（新建/添加）。

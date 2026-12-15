@@ -10,3 +10,5 @@ reasonix.toml
 # 开发期测试脚本与渲染产物（不属于插件发布内容）
 _test_*.py
 _test_out/
+
+/dist/
